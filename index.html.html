@@ -1,0 +1,132 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}[hidden]{display:none!important}</style></head><body>
+<title>청소 전후 보고서</title>
+<meta name="claude:search" content="청소 현장의 전·후 사진을 올리면 PDF 작업 보고서를 만드는 도구. 현장명, 작업일, 담당자, 구역별 사진을 입력하고 PDF를 저장한다. 건물주에게 보낼 카카오톡 안내문도 복사할 수 있다.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 휴대폰 한 열 입력 → PDF 미리보기 */
+:root{--bg:#eef4f4;--card:#fff;--fg:#14292c;--sub:#52696d;--line:#cbdcdd;--accent:#0b6e75;--on:#fff;--font:"Noto Sans KR",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1a1c;--card:#16272a;--fg:#e6f1f1;--sub:#9db6b9;--line:#2c4448;--accent:#4fc0c6;--on:#062123;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1a1c;--card:#16272a;--fg:#e6f1f1;--sub:#9db6b9;--line:#2c4448;--accent:#4fc0c6;--on:#062123;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:16px/1.55 var(--font)}
+main{max-width:600px;margin:0 auto;padding-block:24px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
+h1{margin:0;font-size:26px}h2{margin:0;font-size:17px}p{margin:0;color:var(--sub)}
+section,.area{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:12px;min-width:0}
+label{display:grid;gap:4px;font-size:14px;color:var(--sub)}
+input[type=text],input[type=date],textarea{width:100%;min-width:0;font:16px var(--font);padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.shot{position:relative;aspect-ratio:4/3;border:2px dashed var(--line);border-radius:8px;display:grid;place-items:center;overflow:hidden;cursor:pointer;text-align:center;color:var(--sub)}
+.shot img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.shot b{position:absolute;left:6px;top:6px;background:var(--accent);color:var(--on);font-size:12px;padding:2px 8px;border-radius:4px;z-index:1}
+.shot input{position:absolute;opacity:0;width:1px;height:1px}
+.shot:focus-within,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button{font:600 16px var(--font);padding:12px;border-radius:8px;border:1px solid var(--accent);background:transparent;color:var(--accent);cursor:pointer}
+button.main{background:var(--accent);color:var(--on)}
+button:disabled{opacity:.5;cursor:default}
+.del{font-size:13px;padding:6px 10px;justify-self:end}
+#preview{display:grid;gap:12px}#preview img{width:100%;border:1px solid var(--line)}
+#msg{min-height:1.5em;color:var(--fg)}
+</style>
+<main>
+<header><h1>청소 전후 보고서</h1><p>사진을 올리면 건물주에게 보낼 PDF가 만들어집니다.</p></header>
+<section>
+<h2>작업 정보</h2>
+<label>현장명 (건물 이름)<input type="text" id="site" placeholder="예: ○○빌딩"></label>
+<label>작업일<input type="date" id="date"></label>
+<label>담당 직원<input type="text" id="worker"></label>
+<label>업체명<input type="text" id="company" value="Mr. Lee's 청소연구소"></label>
+<label>특이사항<textarea id="memo" rows="3" placeholder="예: 3층 화장실 수전 누수 확인 필요"></textarea></label>
+</section>
+<div id="areas" style="display:grid;gap:16px"></div>
+<button id="add" type="button">+ 구역 추가</button>
+<button id="make" class="main" type="button">PDF 보고서 만들기</button>
+<p id="msg" role="status"></p>
+<section id="result" hidden>
+<h2>완성된 보고서</h2>
+<button id="save" class="main" type="button">PDF 저장</button>
+<button id="share" type="button" hidden>PDF 공유하기</button>
+<button id="copy" type="button">카카오톡 안내문 복사</button>
+<textarea id="kakao" rows="5" aria-label="카카오톡 안내문"></textarea>
+<div id="preview"></div>
+</section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const FONT='"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif';
+let areas=[],blob=null,filename='',dl=null;
+window.claude?.use?.('downloads').then(d=>dl=d);
+const n=new Date();$('date').value=new Date(n-n.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+
+function stale(){blob=null;$('result').hidden=true;$('msg').textContent=''}
+function load(file){return new Promise((ok,no)=>{const u=URL.createObjectURL(file),i=new Image();
+ i.onload=()=>{const s=Math.min(1,1400/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*s);c.height=Math.round(i.height*s);c.getContext('2d').drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(u);ok(c)};
+ i.onerror=()=>{URL.revokeObjectURL(u);no()};i.src=u})}
+function addArea(name){
+ const a={name,before:null,after:null};areas.push(a);
+ const el=document.createElement('div');el.className='area';
+ el.innerHTML='<label>구역 이름<input type="text" class="nm"></label><div class="pair"></div><button type="button" class="del">구역 삭제</button>';
+ const nm=el.querySelector('.nm');nm.value=name;nm.oninput=()=>{a.name=nm.value;stale()};
+ for(const [k,t] of [['before','청소 전'],['after','청소 후']]){
+  const box=document.createElement('label');box.className='shot';
+  box.innerHTML='<b>'+t+'</b><span>사진 선택</span><input type="file" accept="image/*">';
+  box.querySelector('input').onchange=async e=>{const f=e.target.files[0];if(!f)return;stale();
+   try{a[k]=await load(f)}catch{$('msg').textContent='사진을 읽지 못했습니다. JPG나 PNG 사진을 선택해 주세요.';return}
+   let img=box.querySelector('img');if(!img){img=document.createElement('img');img.alt=t+' 사진';box.append(img)}
+   img.src=a[k].toDataURL('image/jpeg',.7)};
+  el.querySelector('.pair').append(box)}
+ el.querySelector('.del').onclick=()=>{if(areas.length<2){$('msg').textContent='구역은 하나 이상 필요합니다.';return}areas.splice(areas.indexOf(a),1);el.remove();stale()};
+ $('areas').append(el)}
+
+function wrap(g,text,w){const out=[];for(const para of text.split('\n')){let line='';for(const ch of para){if(g.measureText(line+ch).width>w&&line){out.push(line);line=ch}else line+=ch}out.push(line)}return out}
+function render(info){
+ const W=1240,H=1754,M=80,pages=[];let g,y;
+ const text=(s,x,yy,size,color='#14292c',bold)=>{g.font=(bold?'700 ':'400 ')+size+'px '+FONT;g.fillStyle=color;g.fillText(s,x,yy,W-M-x)};
+ const page=()=>{const c=document.createElement('canvas');c.width=W;c.height=H;g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);pages.push(c);y=M};
+ page();
+ g.fillStyle='#0b6e75';g.fillRect(M,y,W-2*M,10);y+=90;
+ text('청소 작업 보고서',M,y,56,'#14292c',true);y+=70;
+ for(const [k,v] of [['현장명',info.site],['작업일',info.date],['담당 직원',info.worker||'-'],['업체명',info.company||'-']]){text(k,M,y,28,'#52696d');text(v,M+200,y,28);y+=46}
+ y+=20;
+ const photo=(img,x,label)=>{const w=(W-2*M-30)/2,h=440;text(label,x,y+30,28,'#0b6e75',true);g.fillStyle='#eef4f4';g.fillRect(x,y+48,w,h);
+  const s=Math.min(w/img.width,h/img.height),iw=img.width*s,ih=img.height*s;g.drawImage(img,x+(w-iw)/2,y+48+(h-ih)/2,iw,ih)};
+ areas.forEach((a,i)=>{if(y+560>H-M)page();
+  text((i+1)+'. '+(a.name||'구역'),M,y+34,34,'#14292c',true);y+=58;
+  photo(a.before,M,'청소 전');photo(a.after,M+(W-2*M+30)/2,'청소 후');y+=530});
+ if(info.memo){g.font='400 28px '+FONT;const lines=wrap(g,info.memo,W-2*M);if(y+100>H-M)page();text('특이사항',M,y+34,32,'#14292c',true);y+=80;
+  for(const l of lines){if(y>H-M){page();y+=30}text(l,M,y,28);y+=44}}
+ pages.forEach((c,i)=>{g=c.getContext('2d');text((i+1)+' / '+pages.length,W/2-30,H-35,22,'#52696d')});
+ return pages}
+
+$('make').onclick=async()=>{
+ const info={};for(const k of ['site','date','worker','company','memo'])info[k]=$(k).value.trim();
+ const miss=areas.findIndex(a=>!a.before||!a.after);
+ if(!info.site){$('msg').textContent='현장명을 입력해 주세요.';$('site').focus();return}
+ if(!info.date){$('msg').textContent='작업일을 선택해 주세요.';return}
+ if(miss>=0){$('msg').textContent=(miss+1)+'번째 구역의 청소 전·후 사진을 모두 선택해 주세요.';return}
+ if(!window.jspdf){$('msg').textContent='PDF 도구를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침해 주세요.';return}
+ $('make').disabled=true;$('msg').textContent='보고서를 만드는 중…';
+ try{
+  await document.fonts?.ready;
+  const pages=render(info),pdf=new jspdf.jsPDF({unit:'mm',format:'a4'});
+  $('preview').textContent='';
+  pages.forEach((c,i)=>{const d=c.toDataURL('image/jpeg',.85);if(i)pdf.addPage();pdf.addImage(d,'JPEG',0,0,210,297);const im=document.createElement('img');im.src=d;im.alt='보고서 '+(i+1)+'쪽';$('preview').append(im)});
+  blob=pdf.output('blob');
+  filename='청소보고서_'+info.site.replace(/[^\p{L}\p{N}]+/gu,'_')+'_'+info.date+'.pdf';
+  $('kakao').value='안녕하세요, '+(info.company||'청소업체')+'입니다.\n'+info.date+' '+info.site+' 청소를 완료했습니다.\n작업 구역: '+areas.map(a=>a.name||'구역').join(', ')+'\n청소 전·후 사진 보고서를 함께 보내드립니다.';
+  let can=false;try{can=!!navigator.canShare?.({files:[new File([blob],filename,{type:'application/pdf'})]})}catch{}
+  $('share').hidden=!can;
+  $('result').hidden=false;$('msg').textContent='보고서가 완성됐습니다. 아래에서 저장하세요.';
+  $('result').scrollIntoView();
+ }catch{$('msg').textContent='보고서를 만들지 못했습니다. 사진 수를 줄여 다시 시도해 주세요.'}
+ $('make').disabled=false};
+$('save').onclick=async()=>{if(!blob)return;
+ try{if(dl)await dl.save({filename,data:blob});else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click()}}
+ catch{$('msg').textContent='저장되지 않았습니다. PDF 저장을 다시 눌러 주세요.'}};
+$('share').onclick=async()=>{try{await navigator.share({files:[new File([blob],filename,{type:'application/pdf'})]})}catch(e){if(e.name!=='AbortError'){$('share').hidden=true;$('msg').textContent='여기서는 공유가 안 됩니다. PDF를 저장한 뒤 카카오톡에서 첨부해 주세요.'}}};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('kakao').value);$('msg').textContent='안내문을 복사했습니다.'}catch{$('kakao').select();$('msg').textContent='안내문이 선택됐습니다. 직접 복사해 주세요.'}};
+for(const k of ['site','date','worker','company','memo'])$(k).addEventListener('input',stale);
+$('add').onclick=()=>{addArea('');stale()};
+addArea('화장실');
+</script>
+</body></html>
